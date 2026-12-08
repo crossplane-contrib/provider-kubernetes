@@ -175,6 +175,7 @@ spec:
                     - AWSWebIdentityCredentials
                     - NebiusServiceAccountCredentials
                     - CoreWeaveAPIToken
+                    - OpenShiftOAuthCredentials
                     type: string
                 required:
                 - source

@@ -40,26 +40,29 @@ import (
 	"github.com/crossplane-contrib/provider-kubernetes/pkg/kube/client/coreweave"
 	"github.com/crossplane-contrib/provider-kubernetes/pkg/kube/client/gke"
 	"github.com/crossplane-contrib/provider-kubernetes/pkg/kube/client/nebius"
+	"github.com/crossplane-contrib/provider-kubernetes/pkg/kube/client/openshift"
 	"github.com/crossplane-contrib/provider-kubernetes/pkg/kube/client/token"
 	"github.com/crossplane-contrib/provider-kubernetes/pkg/kube/client/upbound"
 	kconfig "github.com/crossplane-contrib/provider-kubernetes/pkg/kube/config"
 )
 
 const (
-	errGetCreds                  = "cannot get credentials"
-	errCreateRestConfig          = "cannot create new REST config using provider secret"
-	errExtractGoogleCredentials  = "cannot extract Google Application Credentials"
-	errInjectGoogleCredentials   = "cannot wrap REST client with Google Application Credentials"
-	errExtractAzureCredentials   = "failed to extract Azure Application Credentials"
-	errInjectAzureCredentials    = "failed to wrap REST client with Azure Application Credentials"
-	errExtractUpboundCredentials = "failed to extract Upbound token"
-	errInjectUpboundCredentials  = "failed to wrap REST client with Upbound token"
-	errInjectAWSCredentials      = "failed to wrap REST client with AWS credentials"
-	errExtractNebiusCredentials  = "failed to extract Nebius service account credentials"
-	errInjectNebiusCredentials   = "failed to wrap REST client with Nebius service account credentials"
-	errExtractCoreWeaveToken     = "failed to extract CoreWeave API token"
-	errInjectCoreWeaveToken      = "failed to wrap REST client with CoreWeave API token"
-	errParseProxyURL             = "cannot parse proxy URL from kubeconfig"
+	errGetCreds                    = "cannot get credentials"
+	errCreateRestConfig            = "cannot create new REST config using provider secret"
+	errExtractGoogleCredentials    = "cannot extract Google Application Credentials"
+	errInjectGoogleCredentials     = "cannot wrap REST client with Google Application Credentials"
+	errExtractAzureCredentials     = "failed to extract Azure Application Credentials"
+	errInjectAzureCredentials      = "failed to wrap REST client with Azure Application Credentials"
+	errExtractUpboundCredentials   = "failed to extract Upbound token"
+	errInjectUpboundCredentials    = "failed to wrap REST client with Upbound token"
+	errInjectAWSCredentials        = "failed to wrap REST client with AWS credentials"
+	errExtractNebiusCredentials    = "failed to extract Nebius service account credentials"
+	errInjectNebiusCredentials     = "failed to wrap REST client with Nebius service account credentials"
+	errExtractCoreWeaveToken       = "failed to extract CoreWeave API token"
+	errInjectCoreWeaveToken        = "failed to wrap REST client with CoreWeave API token"
+	errExtractOpenShiftCredentials = "failed to extract OpenShift OAuth credentials"
+	errInjectOpenShiftCredentials  = "failed to wrap REST client with OpenShift OAuth credentials"
+	errParseProxyURL               = "cannot parse proxy URL from kubeconfig"
 )
 
 // A Builder creates Kubernetes clients and REST configs for a given provider
@@ -427,6 +430,21 @@ func (b *IdentityAwareBuilder) identityInjector(ctx context.Context, id *kconfig
 			digestWrite(digest, creds)
 			return func(_ context.Context, rc *rest.Config) error {
 				return errors.Wrap(coreweave.WrapRESTConfig(rc, creds), errInjectCoreWeaveToken)
+			}, nil
+		}
+	case kconfig.IdentityTypeOpenShiftOAuthCredentials:
+		switch id.Source { //nolint:exhaustive
+		case xpv2.CredentialsSourceInjectedIdentity:
+			return nil, errors.Errorf("%s is not supported as identity source for identity type %s",
+				xpv2.CredentialsSourceInjectedIdentity, kconfig.IdentityTypeOpenShiftOAuthCredentials)
+		default:
+			creds, err := resource.CommonCredentialExtractor(ctx, id.Source, b.local, id.CommonCredentialSelectors)
+			if err != nil {
+				return nil, errors.Wrap(err, errExtractOpenShiftCredentials)
+			}
+			digestWrite(digest, creds)
+			return func(_ context.Context, rc *rest.Config) error {
+				return errors.Wrap(openshift.WrapRESTConfig(rc, creds), errInjectOpenShiftCredentials)
 			}, nil
 		}
 	default:

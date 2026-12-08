@@ -22,7 +22,7 @@ package config
 import xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
 
 // IdentityType used to authenticate to the Kubernetes API.
-// +kubebuilder:validation:Enum=GoogleApplicationCredentials;AzureServicePrincipalCredentials;AzureWorkloadIdentityCredentials;UpboundTokens;AWSWebIdentityCredentials;NebiusServiceAccountCredentials;CoreWeaveAPIToken
+// +kubebuilder:validation:Enum=GoogleApplicationCredentials;AzureServicePrincipalCredentials;AzureWorkloadIdentityCredentials;UpboundTokens;AWSWebIdentityCredentials;NebiusServiceAccountCredentials;CoreWeaveAPIToken;OpenShiftOAuthCredentials
 type IdentityType string
 
 // Supported identity types.
@@ -40,6 +40,8 @@ const (
 	IdentityTypeNebiusServiceAccountCredentials = "NebiusServiceAccountCredentials"
 
 	IdentityTypeCoreWeaveAPIToken = "CoreWeaveAPIToken"
+
+	IdentityTypeOpenShiftOAuthCredentials = "OpenShiftOAuthCredentials"
 )
 
 // ProviderCredentials required to authenticate.
