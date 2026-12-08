@@ -395,6 +395,118 @@ func TestObserve(t *testing.T) {
 		mg  resource.Managed
 	}
 	deleted := metav1.Now()
+	observedConfigMap := configMap(map[string]interface{}{"key": "observed"})
+	observedConfigMapRaw := []byte(`{"apiVersion":"v1","data":{"key":"observed"},"kind":"ConfigMap","metadata":{"name":"cm"}}`)
+	observedNamespacedConfigMap := observedConfigMap.DeepCopy()
+	observedNamespacedConfigMap.SetNamespace("default")
+	observedNamespacedConfigMapRaw := []byte(`{"apiVersion":"v1","data":{"key":"observed"},"kind":"ConfigMap","metadata":{"name":"cm","namespace":"default"}}`)
+	endpointSliceRaw := []byte(`{
+		"apiVersion": "discovery.k8s.io/v1",
+		"kind": "EndpointSlice",
+		"metadata": {"name": "backend-abc", "namespace": "workload", "labels": {"kubernetes.io/service-name": "backend"}},
+		"addressType": "IPv4",
+		"endpoints": [{"addresses": ["192.0.2.10"], "conditions": {"ready": true}}],
+		"ports": [{"name": "http", "protocol": "TCP", "port": 8080}]
+	}`)
+	endpointSlice := &unstructured.Unstructured{}
+	if err := json.Unmarshal(endpointSliceRaw, endpointSlice); err != nil {
+		t.Fatal(err)
+	}
+	duplicateEnvDeploymentRaw := []byte(`{
+		"apiVersion": "apps/v1",
+		"kind": "Deployment",
+		"metadata": {"name": "backend", "namespace": "workload"},
+		"spec": {
+			"selector": {"matchLabels": {"app": "backend"}},
+			"template": {
+				"metadata": {"labels": {"app": "backend"}},
+				"spec": {"containers": [{
+					"name": "backend", "image": "nginx:1.27",
+					"env": [{"name": "MODE", "value": "first"}, {"name": "MODE", "value": "second"}]
+				}]}
+			}
+		},
+		"status": {"conditions": [{"type": "Available", "status": "False"}]}
+	}`)
+	duplicateEnvDeployment := &unstructured.Unstructured{}
+	if err := json.Unmarshal(duplicateEnvDeploymentRaw, duplicateEnvDeployment); err != nil {
+		t.Fatal(err)
+	}
+	observeOnlyObject := func(raw []byte, modifiers ...kubernetesObjectModifier) *v1alpha2.Object {
+		obj := kubernetesObject(func(obj *v1alpha2.Object) {
+			obj.Spec.ForProvider.Manifest.Raw = raw
+			obj.Spec.ManagementPolicies = xpv2.ManagementPolicies{xpv2.ManagementActionObserve}
+		})
+		for _, modify := range modifiers {
+			modify(obj)
+		}
+		return obj
+	}
+	withObservedManifest := func(obj *v1alpha2.Object, raw []byte, conditions ...xpv2.Condition) *v1alpha2.Object {
+		obj = obj.DeepCopy()
+		obj.Status.AtProvider.Manifest.Raw = raw
+		obj.Status.SetConditions(conditions...)
+		return obj
+	}
+	readObject := func(current *unstructured.Unstructured) resource.ClientApplicator {
+		return resource.ClientApplicator{Client: &test.MockClient{
+			MockGet: func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
+				if key != (client.ObjectKey{Name: current.GetName(), Namespace: current.GetNamespace()}) {
+					return kerrors.NewNotFound(schema.GroupResource{}, key.Name)
+				}
+				*obj.(*unstructured.Unstructured) = *current.DeepCopy()
+				return nil
+			},
+		}}
+	}
+	denied := kerrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, "cm", errBoom)
+	getDesiredState := func(ctx context.Context, obj *v1alpha2.Object, manifest *unstructured.Unstructured) (*unstructured.Unstructured, error) {
+		return nil, denied
+	}
+	referenceSyncer := &fake.ResourceSyncer{
+		GetObservedStateFn: func(ctx context.Context, obj *v1alpha2.Object, current *unstructured.Unstructured) (*unstructured.Unstructured, error) {
+			return nil, errBoom
+		},
+		GetDesiredStateFn: getDesiredState,
+	}
+	comparisonSyncer := &fake.ResourceSyncer{
+		GetObservedStateFn: func(ctx context.Context, obj *v1alpha2.Object, current *unstructured.Unstructured) (*unstructured.Unstructured, error) {
+			return current, nil
+		},
+		GetDesiredStateFn: getDesiredState,
+	}
+	upToDate := managed.ExternalObservation{ResourceExists: true, ResourceUpToDate: true, ConnectionDetails: managed.ConnectionDetails{}}
+	identityObject := observeOnlyObject(configMapRaw)
+	namespacedObject := observeOnlyObject([]byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cm","namespace":"default"}}`))
+	defaultNameObject := observeOnlyObject([]byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"namespace":"default"}}`), func(obj *v1alpha2.Object) {
+		obj.SetName("cm")
+	})
+	sliceObject := observeOnlyObject([]byte(`{"apiVersion":"discovery.k8s.io/v1","kind":"EndpointSlice","metadata":{"name":"backend-abc","namespace":"workload"}}`))
+	collectionSliceObject := sliceObject.DeepCopy()
+	collectionSliceObject.SetLabels(map[string]string{"kubernetes.crossplane.io/owned-by-collection": "backend-slices", "test.example/team": "networking"})
+	collectionSliceObject.SetAnnotations(map[string]string{"test.example/purpose": "endpoint-discovery"})
+	deploymentObject := observeOnlyObject([]byte(`{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"backend","namespace":"workload"}}`), func(obj *v1alpha2.Object) {
+		obj.Spec.Readiness.Policy = v1alpha2.ReadinessPolicyAllTrue
+	})
+	patchedObject := observeOnlyObject(configMapRaw, func(obj *v1alpha2.Object) {
+		obj.Spec.References = []v1alpha2.Reference{labelReference()}
+	})
+	resolvedPatchedObject := patchedObject.DeepCopy()
+	resolvedPatchedObject.Spec.ForProvider.Manifest.Raw = []byte(`{"apiVersion":"v1","data":{"app":"foo"},"kind":"ConfigMap","metadata":{"name":"cm"}}`)
+	dataObject := observeOnlyObject([]byte(`{"apiVersion":"v1","data":{"key":"desired"},"kind":"ConfigMap","metadata":{"name":"cm"}}`))
+	labelObject := observeOnlyObject([]byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"labels":{"app":"desired"},"name":"cm"}}`))
+	annotationObject := observeOnlyObject([]byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"annotations":{"app":"desired"},"name":"cm"}}`))
+	emptySpecObject := observeOnlyObject([]byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cm"},"spec":{}}`))
+	nullSpecObject := observeOnlyObject([]byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cm"},"spec":null}`))
+	createObject := observeOnlyObject(configMapRaw, func(obj *v1alpha2.Object) {
+		obj.Spec.ManagementPolicies = xpv2.ManagementPolicies{xpv2.ManagementActionObserve, xpv2.ManagementActionCreate}
+	})
+	updateObject := observeOnlyObject(configMapRaw, func(obj *v1alpha2.Object) {
+		obj.Spec.ManagementPolicies = xpv2.ManagementPolicies{xpv2.ManagementActionObserve, xpv2.ManagementActionUpdate}
+	})
+	allObject := observeOnlyObject(configMapRaw, func(obj *v1alpha2.Object) {
+		obj.Spec.ManagementPolicies = xpv2.ManagementPolicies{xpv2.ManagementActionAll}
+	})
 	cases := map[string]struct {
 		reason string
 		args
@@ -783,6 +895,161 @@ func TestObserve(t *testing.T) {
 				out: managed.ExternalObservation{ResourceExists: true, ResourceUpToDate: true, ConnectionDetails: managed.ConnectionDetails{}},
 				err: nil,
 			},
+		},
+		"ReferenceOnlyIdentity": {
+			reason: "An identity-only observer should publish the live resource without extracting or computing desired state.",
+			args: args{
+				mg:     identityObject.DeepCopy(),
+				client: readObject(observedConfigMap),
+				syncer: referenceSyncer,
+			},
+			want: want{out: upToDate, mg: withObservedManifest(identityObject, observedConfigMapRaw, xpv2.Available())},
+		},
+		"ReferenceOnlyNamespace": {
+			reason: "The target namespace is part of its identity.",
+			args: args{
+				mg:     namespacedObject.DeepCopy(),
+				client: readObject(observedNamespacedConfigMap),
+				syncer: referenceSyncer,
+			},
+			want: want{out: upToDate, mg: withObservedManifest(namespacedObject, observedNamespacedConfigMapRaw, xpv2.Available())},
+		},
+		"ReferenceOnlyDefaultName": {
+			reason: "An omitted target name should default to the Object name before checking its identity.",
+			args: args{
+				mg:     defaultNameObject.DeepCopy(),
+				client: readObject(observedNamespacedConfigMap),
+				syncer: referenceSyncer,
+			},
+			want: want{out: upToDate, mg: withObservedManifest(defaultNameObject, observedNamespacedConfigMapRaw, xpv2.Available())},
+		},
+		"ReferenceOnlySelectedEndpointSlice": {
+			reason: "A collection child should publish the full selected EndpointSlice without computing comparison state.",
+			args: args{
+				mg:     sliceObject.DeepCopy(),
+				client: readObject(endpointSlice),
+				syncer: referenceSyncer,
+			},
+			want: want{out: upToDate, mg: withObservedManifest(sliceObject, endpointSliceRaw, xpv2.Available())},
+		},
+		"ReferenceOnlyEndpointSliceCollectionMetadata": {
+			reason: "Labels and annotations on the child Object do not add desired fields to its manifest.",
+			args: args{
+				mg:     collectionSliceObject.DeepCopy(),
+				client: readObject(endpointSlice),
+				syncer: referenceSyncer,
+			},
+			want: want{out: upToDate, mg: withObservedManifest(collectionSliceObject, endpointSliceRaw, xpv2.Available())},
+		},
+		"ReferenceOnlyDuplicateEnvDeployment": {
+			reason: "An identity-only observer should skip SSA extraction even when the live Deployment has duplicate env names, while preserving derived readiness.",
+			args: args{
+				mg:     deploymentObject.DeepCopy(),
+				client: readObject(duplicateEnvDeployment),
+				syncer: referenceSyncer,
+			},
+			want: want{out: upToDate, mg: withObservedManifest(deploymentObject, duplicateEnvDeploymentRaw, xpv2.Unavailable())},
+		},
+		"ReferenceAddsDesiredData": {
+			reason: "Reference resolution should add desired data before checking whether the manifest is identity-only.",
+			args: args{
+				mg: patchedObject.DeepCopy(),
+				client: resource.ClientApplicator{Client: &test.MockClient{
+					MockGet: func(ctx context.Context, key client.ObjectKey, obj client.Object) error {
+						switch key.Name {
+						case testReferenceObjectName:
+							*obj.(*unstructured.Unstructured) = *referenceObject()
+						case "cm":
+							*obj.(*unstructured.Unstructured) = *observedConfigMap.DeepCopy()
+						default:
+							return errBoom
+						}
+						return nil
+					},
+				}},
+				syncer: &fake.ResourceSyncer{
+					GetObservedStateFn: comparisonSyncer.GetObservedStateFn,
+					GetDesiredStateFn: func(ctx context.Context, obj *v1alpha2.Object, manifest *unstructured.Unstructured) (*unstructured.Unstructured, error) {
+						if diff := cmp.Diff(configMap(map[string]interface{}{"app": "foo"}), manifest); diff != "" {
+							t.Errorf("GetDesiredState(...): -want resolved manifest, +got manifest:\n%s", diff)
+						}
+						return nil, denied
+					},
+				},
+			},
+			want: want{err: errors.Wrap(denied, errGetDesiredState), mg: withObservedManifest(resolvedPatchedObject, observedConfigMapRaw)},
+		},
+		"ObserveOnlyDesiredData": {
+			reason: "Desired data should retain the desired-state comparison.",
+			args: args{
+				mg:     dataObject.DeepCopy(),
+				client: readObject(observedConfigMap),
+				syncer: comparisonSyncer,
+			},
+			want: want{err: errors.Wrap(denied, errGetDesiredState), mg: withObservedManifest(dataObject, observedConfigMapRaw)},
+		},
+		"ObserveOnlyDesiredLabel": {
+			reason: "Desired labels should retain the desired-state comparison.",
+			args: args{
+				mg:     labelObject.DeepCopy(),
+				client: readObject(observedConfigMap),
+				syncer: comparisonSyncer,
+			},
+			want: want{err: errors.Wrap(denied, errGetDesiredState), mg: withObservedManifest(labelObject, observedConfigMapRaw)},
+		},
+		"ObserveOnlyDesiredAnnotation": {
+			reason: "Desired annotations should retain the desired-state comparison.",
+			args: args{
+				mg:     annotationObject.DeepCopy(),
+				client: readObject(observedConfigMap),
+				syncer: comparisonSyncer,
+			},
+			want: want{err: errors.Wrap(denied, errGetDesiredState), mg: withObservedManifest(annotationObject, observedConfigMapRaw)},
+		},
+		"ObserveOnlyEmptySpec": {
+			reason: "An empty spec should retain the desired-state comparison.",
+			args: args{
+				mg:     emptySpecObject.DeepCopy(),
+				client: readObject(observedConfigMap),
+				syncer: comparisonSyncer,
+			},
+			want: want{err: errors.Wrap(denied, errGetDesiredState), mg: withObservedManifest(emptySpecObject, observedConfigMapRaw)},
+		},
+		"ObserveOnlyNullSpec": {
+			reason: "A null spec should retain the desired-state comparison.",
+			args: args{
+				mg:     nullSpecObject.DeepCopy(),
+				client: readObject(observedConfigMap),
+				syncer: comparisonSyncer,
+			},
+			want: want{err: errors.Wrap(denied, errGetDesiredState), mg: withObservedManifest(nullSpecObject, observedConfigMapRaw)},
+		},
+		"IdentityWithCreate": {
+			reason: "Create should retain the desired-state comparison even for an identity-only manifest.",
+			args: args{
+				mg:     createObject.DeepCopy(),
+				client: readObject(observedConfigMap),
+				syncer: comparisonSyncer,
+			},
+			want: want{err: errors.Wrap(denied, errGetDesiredState), mg: withObservedManifest(createObject, observedConfigMapRaw)},
+		},
+		"IdentityWithUpdate": {
+			reason: "Update should retain the desired-state comparison even for an identity-only manifest.",
+			args: args{
+				mg:     updateObject.DeepCopy(),
+				client: readObject(observedConfigMap),
+				syncer: comparisonSyncer,
+			},
+			want: want{err: errors.Wrap(denied, errGetDesiredState), mg: withObservedManifest(updateObject, observedConfigMapRaw)},
+		},
+		"IdentityWithAll": {
+			reason: "All should retain the desired-state comparison even for an identity-only manifest.",
+			args: args{
+				mg:     allObject.DeepCopy(),
+				client: readObject(observedConfigMap),
+				syncer: comparisonSyncer,
+			},
+			want: want{err: errors.Wrap(denied, errGetDesiredState), mg: withObservedManifest(allObject, observedConfigMapRaw)},
 		},
 		"SanitizeSecretsKeepsSecretValuesOutOfObject": {
 			reason: "Values read from a Secret should only be in the manifest that is compared and applied, not in the Object or its status, while other references are patched into the Object as before.",

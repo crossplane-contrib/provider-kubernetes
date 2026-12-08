@@ -16,7 +16,18 @@ limitations under the License.
 
 package controller
 
-import "k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+import (
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/sets"
+
+	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
+)
+
+// IsObserveOnly reports whether policies allow neither creation nor updates.
+func IsObserveOnly(policies xpv2.ManagementPolicies) bool {
+	return !sets.New[xpv2.ManagementAction](policies...).
+		HasAny(xpv2.ManagementActionCreate, xpv2.ManagementActionUpdate, xpv2.ManagementActionAll)
+}
 
 // IsIdentityOnly reports whether a manifest contains only resource identity.
 // Any additional field, including an empty or null one, may express desired
