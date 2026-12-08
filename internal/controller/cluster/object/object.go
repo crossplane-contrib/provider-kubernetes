@@ -431,6 +431,12 @@ func (c *external) Observe(ctx context.Context, mg resource.Managed) (_ managed.
 	}, current)
 
 	if kerrors.IsNotFound(err) {
+		// Without Create the provider won't bring the target back, so the
+		// Object isn't available and its last observed copy is stale.
+		if !pcontroller.CanCreate(obj.GetManagementPolicies()) {
+			obj.SetConditions(xpv2.Unavailable().WithMessage(c.secrets.ScrubError(err).Error()))
+			obj.Status.AtProvider.Manifest.Raw = nil
+		}
 		return managed.ExternalObservation{ResourceExists: false}, nil
 	}
 

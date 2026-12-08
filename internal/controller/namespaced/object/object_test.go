@@ -508,6 +508,7 @@ func TestObserve(t *testing.T) {
 	allObject := observeOnlyObject(configMapRaw, func(obj *objv1alpha1.Object) {
 		obj.Spec.ManagementPolicies = xpv2.ManagementPolicies{xpv2.ManagementActionAll}
 	})
+	errTargetNotFound := kerrors.NewNotFound(schema.GroupResource{Resource: "namespaces"}, externalResourceName)
 	cases := map[string]struct {
 		reason string
 		args
@@ -533,6 +534,94 @@ func TestObserve(t *testing.T) {
 			want: want{
 				out: managed.ExternalObservation{ResourceExists: false},
 				err: nil,
+			},
+		},
+		"MissingTargetObserveOnly": {
+			reason: "An Object that can't create its missing target should become unavailable and drop its last observed copy.",
+			args: args{
+				mg: kubernetesObject(func(obj *objv1alpha1.Object) {
+					obj.Spec.ManagementPolicies = xpv2.ManagementPolicies{xpv2.ManagementActionObserve}
+					obj.Status.AtProvider.Manifest.Raw = externalResourceRaw
+					obj.Status.SetConditions(xpv2.Available())
+				}),
+				client: resource.ClientApplicator{
+					Client: &test.MockClient{
+						MockGet: test.NewMockGetFn(errTargetNotFound),
+					},
+				},
+			},
+			want: want{
+				out: managed.ExternalObservation{ResourceExists: false},
+				mg: kubernetesObject(func(obj *objv1alpha1.Object) {
+					obj.Spec.ManagementPolicies = xpv2.ManagementPolicies{xpv2.ManagementActionObserve}
+					obj.Status.SetConditions(xpv2.Unavailable().WithMessage(errTargetNotFound.Error()))
+				}),
+			},
+		},
+		"MissingTargetObserveUpdate": {
+			reason: "An Object that can update but not create its missing target should become unavailable and drop its last observed copy.",
+			args: args{
+				mg: kubernetesObject(func(obj *objv1alpha1.Object) {
+					obj.Spec.ManagementPolicies = xpv2.ManagementPolicies{xpv2.ManagementActionObserve, xpv2.ManagementActionUpdate}
+					obj.Status.AtProvider.Manifest.Raw = externalResourceRaw
+					obj.Status.SetConditions(xpv2.Available())
+				}),
+				client: resource.ClientApplicator{
+					Client: &test.MockClient{
+						MockGet: test.NewMockGetFn(errTargetNotFound),
+					},
+				},
+			},
+			want: want{
+				out: managed.ExternalObservation{ResourceExists: false},
+				mg: kubernetesObject(func(obj *objv1alpha1.Object) {
+					obj.Spec.ManagementPolicies = xpv2.ManagementPolicies{xpv2.ManagementActionObserve, xpv2.ManagementActionUpdate}
+					obj.Status.SetConditions(xpv2.Unavailable().WithMessage(errTargetNotFound.Error()))
+				}),
+			},
+		},
+		"MissingTargetObserveCreate": {
+			reason: "An Object that can create its missing target should keep its conditions and last observed copy.",
+			args: args{
+				mg: kubernetesObject(func(obj *objv1alpha1.Object) {
+					obj.Spec.ManagementPolicies = xpv2.ManagementPolicies{xpv2.ManagementActionObserve, xpv2.ManagementActionCreate}
+					obj.Status.AtProvider.Manifest.Raw = externalResourceRaw
+					obj.Status.SetConditions(xpv2.Available())
+				}),
+				client: resource.ClientApplicator{
+					Client: &test.MockClient{
+						MockGet: test.NewMockGetFn(errTargetNotFound),
+					},
+				},
+			},
+			want: want{
+				out: managed.ExternalObservation{ResourceExists: false},
+				mg: kubernetesObject(func(obj *objv1alpha1.Object) {
+					obj.Spec.ManagementPolicies = xpv2.ManagementPolicies{xpv2.ManagementActionObserve, xpv2.ManagementActionCreate}
+					obj.Status.AtProvider.Manifest.Raw = externalResourceRaw
+					obj.Status.SetConditions(xpv2.Available())
+				}),
+			},
+		},
+		"MissingTargetAllPolicies": {
+			reason: "An Object with all management policies should keep its conditions and last observed copy when its target is missing.",
+			args: args{
+				mg: kubernetesObject(func(obj *objv1alpha1.Object) {
+					obj.Status.AtProvider.Manifest.Raw = externalResourceRaw
+					obj.Status.SetConditions(xpv2.Available())
+				}),
+				client: resource.ClientApplicator{
+					Client: &test.MockClient{
+						MockGet: test.NewMockGetFn(errTargetNotFound),
+					},
+				},
+			},
+			want: want{
+				out: managed.ExternalObservation{ResourceExists: false},
+				mg: kubernetesObject(func(obj *objv1alpha1.Object) {
+					obj.Status.AtProvider.Manifest.Raw = externalResourceRaw
+					obj.Status.SetConditions(xpv2.Available())
+				}),
 			},
 		},
 		"NotAValidManifest": {
