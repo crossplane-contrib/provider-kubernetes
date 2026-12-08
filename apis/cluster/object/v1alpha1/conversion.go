@@ -17,6 +17,11 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"encoding/json"
+	"maps"
+	"slices"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/conversion"
 
@@ -25,6 +30,29 @@ import (
 
 	"github.com/crossplane-contrib/provider-kubernetes/apis/cluster/object/v1alpha2"
 )
+
+// ConversionDataAnnotationKey stashes the v1alpha2 fields that v1alpha1 can't
+// represent, so that a write through the deprecated v1alpha1 API keeps them
+// instead of resetting them. ConvertFrom sets it only when the v1alpha1 view
+// would lose a value. ConvertTo restores the fields and removes it, so it's
+// never stored.
+const ConversionDataAnnotationKey = "kubernetes.crossplane.io/object-conversion-data"
+
+// conversionData holds the v1alpha2 Object fields that v1alpha1 has no way to
+// represent, or represents lossily.
+type conversionData struct {
+	DeletionPropagationPolicy metav1.DeletionPropagation `json:"deletionPropagationPolicy,omitempty"`
+	CelQuery                  string                     `json:"celQuery,omitempty"`
+	// ManagementPolicies are restored only while the v1alpha1
+	// managementPolicy is still ManagementPolicy, the value ConvertFrom
+	// derived from them, so that a change made through v1alpha1 wins.
+	ManagementPolicies *xpv2.ManagementPolicies `json:"managementPolicies,omitempty"`
+	ManagementPolicy   ManagementPolicy         `json:"managementPolicy,omitempty"`
+}
+
+func (cd conversionData) empty() bool {
+	return cd.DeletionPropagationPolicy == "" && cd.CelQuery == "" && cd.ManagementPolicies == nil
+}
 
 // ConvertTo converts this Object to the Hub version (v1alpha2).
 func (src *Object) ConvertTo(dstRaw conversion.Hub) error {
@@ -88,23 +116,64 @@ func (src *Object) ConvertTo(dstRaw conversion.Hub) error {
 		Readiness: v1alpha2.Readiness{
 			Policy: v1alpha2.ReadinessPolicy(src.Spec.Readiness.Policy),
 		},
+		Watch: src.Spec.Watch,
 	}
 
-	// handle management policies migration
-	switch src.Spec.ManagementPolicy {
-	case Default, "":
-		dst.Spec.ManagementPolicies = xpv2.ManagementPolicies{xpv2.ManagementActionAll}
-	case ObserveCreateUpdate:
-		dst.Spec.ManagementPolicies = xpv2.ManagementPolicies{xpv2.ManagementActionObserve, xpv2.ManagementActionCreate, xpv2.ManagementActionUpdate}
-	case ObserveDelete:
-		dst.Spec.ManagementPolicies = xpv2.ManagementPolicies{xpv2.ManagementActionObserve, xpv2.ManagementActionDelete}
-	case Observe:
-		dst.Spec.ManagementPolicies = xpv2.ManagementPolicies{xpv2.ManagementActionObserve}
-	default:
-		return errors.Errorf("unknown management policy: %v", src.Spec.ManagementPolicy)
+	policies, err := managementPoliciesFrom(src.Spec.ManagementPolicy)
+	if err != nil {
+		return err
 	}
+	dst.Spec.ManagementPolicies = policies
 
+	if err := restoreConversionData(src, dst); err != nil {
+		return err
+	}
+	// The API server applies the v1alpha2 default when it reads the object,
+	// not when it stores the result of a conversion. Setting it here keeps the
+	// stored object the same whichever version it was written through.
+	if dst.Spec.ForProvider.DeletionPropagationPolicy == "" {
+		dst.Spec.ForProvider.DeletionPropagationPolicy = metav1.DeletePropagationBackground
+	}
 	return nil
+}
+
+// restoreConversionData restores the fields ConvertFrom stashed in the
+// ConversionDataAnnotationKey annotation and removes the annotation from dst.
+func restoreConversionData(src *Object, dst *v1alpha2.Object) error {
+	raw, ok := src.Annotations[ConversionDataAnnotationKey]
+	if !ok {
+		return nil
+	}
+	dst.Annotations = maps.Clone(src.Annotations)
+	delete(dst.Annotations, ConversionDataAnnotationKey)
+
+	cd := conversionData{}
+	if err := json.Unmarshal([]byte(raw), &cd); err != nil {
+		return errors.Wrap(err, "cannot unmarshal Object conversion data annotation")
+	}
+	dst.Spec.ForProvider.DeletionPropagationPolicy = cd.DeletionPropagationPolicy
+	dst.Spec.Readiness.CelQuery = cd.CelQuery
+	if cd.ManagementPolicies != nil && cd.ManagementPolicy == src.Spec.ManagementPolicy {
+		dst.Spec.ManagementPolicies = *cd.ManagementPolicies
+	}
+	return nil
+}
+
+// managementPoliciesFrom maps a v1alpha1 management policy to v1alpha2
+// management policies.
+func managementPoliciesFrom(p ManagementPolicy) (xpv2.ManagementPolicies, error) {
+	switch p {
+	case Default, "":
+		return xpv2.ManagementPolicies{xpv2.ManagementActionAll}, nil
+	case ObserveCreateUpdate:
+		return xpv2.ManagementPolicies{xpv2.ManagementActionObserve, xpv2.ManagementActionCreate, xpv2.ManagementActionUpdate}, nil
+	case ObserveDelete:
+		return xpv2.ManagementPolicies{xpv2.ManagementActionObserve, xpv2.ManagementActionDelete}, nil
+	case Observe:
+		return xpv2.ManagementPolicies{xpv2.ManagementActionObserve}, nil
+	default:
+		return nil, errors.Errorf("unknown management policy: %v", p)
+	}
 }
 
 // ConvertFrom converts from the Hub version (v1alpha2) to this version.
@@ -168,14 +237,54 @@ func (dst *Object) ConvertFrom(srcRaw conversion.Hub) error { //nolint:gocyclo /
 		Readiness: Readiness{
 			Policy: ReadinessPolicy(src.Spec.Readiness.Policy),
 		},
+		Watch: src.Spec.Watch,
+	}
+	dst.Spec.ManagementPolicy = managementPolicyFrom(src)
+
+	return stashConversionData(src, dst)
+}
+
+// stashConversionData records the v1alpha2 values that the v1alpha1 view in
+// dst doesn't represent in the ConversionDataAnnotationKey annotation. The
+// annotation is only added when there is such a value.
+func stashConversionData(src *v1alpha2.Object, dst *Object) error {
+	cd := conversionData{CelQuery: src.Spec.Readiness.CelQuery}
+	if p := src.Spec.ForProvider.DeletionPropagationPolicy; p != metav1.DeletePropagationBackground {
+		cd.DeletionPropagationPolicy = p
+	}
+	derived, err := managementPoliciesFrom(dst.Spec.ManagementPolicy)
+	if err != nil {
+		return err
+	}
+	if policies := src.GetManagementPolicies(); policies != nil && !slices.Equal(policies, derived) {
+		cd.ManagementPolicies = &policies
+		cd.ManagementPolicy = dst.Spec.ManagementPolicy
+	}
+	if cd.empty() {
+		return nil
 	}
 
+	raw, err := json.Marshal(cd)
+	if err != nil {
+		return errors.Wrap(err, "cannot marshal Object conversion data annotation")
+	}
+	// dst shares the annotations map with src after the ObjectMeta copy.
+	dst.Annotations = maps.Clone(src.Annotations)
+	if dst.Annotations == nil {
+		dst.Annotations = map[string]string{}
+	}
+	dst.Annotations[ConversionDataAnnotationKey] = string(raw)
+	return nil
+}
+
+// managementPolicyFrom maps v1alpha2 management policies to the closest
+// v1alpha1 management policy.
+func managementPolicyFrom(src *v1alpha2.Object) ManagementPolicy { //nolint:gocyclo // One case per v1alpha1 management policy.
 	// Policies are unset and the object is not yet created.
 	// As the managementPolicies would default to ["*"], we can set
 	// the management policy to Default.
 	if src.GetManagementPolicies() == nil && src.CreationTimestamp.IsZero() {
-		dst.Spec.ManagementPolicy = Default
-		return nil
+		return Default
 	}
 
 	// handle management policies migration
@@ -183,23 +292,24 @@ func (dst *Object) ConvertFrom(srcRaw conversion.Hub) error { //nolint:gocyclo /
 
 	switch {
 	case policySet.Has(xpv2.ManagementActionAll):
-		dst.Spec.ManagementPolicy = Default
+		return Default
 	case policySet.HasAll(xpv2.ManagementActionObserve, xpv2.ManagementActionCreate, xpv2.ManagementActionUpdate, xpv2.ManagementActionDelete):
-		dst.Spec.ManagementPolicy = Default
+		return Default
 	case policySet.HasAll(xpv2.ManagementActionObserve, xpv2.ManagementActionCreate, xpv2.ManagementActionUpdate) &&
 		!policySet.Has(xpv2.ManagementActionDelete):
-		dst.Spec.ManagementPolicy = ObserveCreateUpdate
+		return ObserveCreateUpdate
 	case policySet.HasAll(xpv2.ManagementActionObserve, xpv2.ManagementActionDelete) &&
 		!policySet.HasAny(xpv2.ManagementActionCreate, xpv2.ManagementActionUpdate):
-		dst.Spec.ManagementPolicy = ObserveDelete
+		return ObserveDelete
 	case policySet.Has(xpv2.ManagementActionObserve) &&
 		!policySet.HasAny(xpv2.ManagementActionCreate, xpv2.ManagementActionUpdate, xpv2.ManagementActionDelete):
-		dst.Spec.ManagementPolicy = Observe
+		return Observe
 	default:
-		// NOTE(lsviben): Other combinations of v1alpha2 management policies
-		// were not supported in v1alpha1. Leaving it empty to avoid
-		// errors during conversion instead of failing.
+		// Other combinations of v1alpha2 management policies have no
+		// v1alpha1 equivalent. They are shown as Default, the value the
+		// v1alpha1 schema defaults an empty managementPolicy to, so that the
+		// API server's defaulting of a v1alpha1 write changes nothing. The
+		// exact policies are kept in the conversion data annotation.
+		return Default
 	}
-
-	return nil
 }

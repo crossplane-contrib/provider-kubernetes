@@ -110,7 +110,7 @@ type ObjectSpec struct {
 	// without notice.
 	// +optional
 	// +kubebuilder:default=false
-	Watch bool `json:"watch,omitempty"`
+	Watch bool `json:"watch"`
 }
 
 // ReadinessPolicy defines how the Object's readiness condition should be computed.
