@@ -70,12 +70,17 @@ func TestWrapRESTConfig(t *testing.T) {
 				Username:     "kubeconfig-user",
 				Password:     "kubeconfig-password",
 				ExecProvider: &clientcmdapi.ExecConfig{Command: "oc"},
+				TLSClientConfig: rest.TLSClientConfig{
+					CertData: []byte("kubeconfig-certificate"),
+					KeyData:  []byte("kubeconfig-key"),
+				},
 			}
 			err := WrapRESTConfig(rc, []byte(tc.creds))
 			if diff := cmp.Diff(tc.want.err, err, cmpopts.EquateErrors()); diff != "" {
 				t.Fatalf("\n%s\nWrapRESTConfig(...): -want error, +got error:\n%s", tc.reason, diff)
 			}
-			cleared := rc.BearerToken == "" && rc.Username == "" && rc.Password == "" && rc.ExecProvider == nil && rc.WrapTransport != nil
+			cleared := rc.BearerToken == "" && rc.Username == "" && rc.Password == "" && rc.ExecProvider == nil &&
+				rc.CertData == nil && rc.KeyData == nil && rc.WrapTransport != nil
 			if diff := cmp.Diff(tc.want.cleared, cleared); diff != "" {
 				t.Errorf("\n%s\nWrapRESTConfig(...): -want kubeconfig authentication replaced, +got:\n%s", tc.reason, diff)
 			}

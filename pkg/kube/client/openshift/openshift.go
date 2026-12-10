@@ -88,6 +88,10 @@ func WrapRESTConfig(rc *rest.Config, creds []byte) error {
 	rc.Password = ""
 	rc.ExecProvider = nil
 	rc.AuthProvider = nil
+	rc.CertFile = ""
+	rc.CertData = nil
+	rc.KeyFile = ""
+	rc.KeyData = nil
 	rc.Wrap(func(rt http.RoundTripper) http.RoundTripper {
 		return &transport{base: rt, source: ts}
 	})
