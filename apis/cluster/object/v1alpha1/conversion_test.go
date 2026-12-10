@@ -551,6 +551,96 @@ func TestConvertFrom(t *testing.T) {
 				},
 			},
 		},
+		{
+			name: "converts to v1alpha1 - drops a stored conversion data annotation",
+			args: args{
+				src: &v1alpha2.Object{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: "coolobject",
+						Annotations: map[string]string{
+							"example.org/keep":                   "yes",
+							v1alpha1.ConversionDataAnnotationKey: `{"deletionPropagationPolicy":"Orphan","celQuery":"object.old","managementPolicies":["Observe"],"managementPolicy":"Default"}`,
+						},
+					},
+					Spec: v1alpha2.ObjectSpec{
+						ClusterManagedResourceSpec: v1.ClusterManagedResourceSpec{
+							DeletionPolicy: v1.DeletionDelete,
+						},
+						ForProvider: v1alpha2.ObjectParameters{
+							Manifest:                  runtime.RawExtension{Raw: []byte("apiVersion: v1\nkind: Secret\nmetadata:\n  name: topsecret\n")},
+							DeletionPropagationPolicy: metav1.DeletePropagationBackground,
+						},
+					},
+				},
+			},
+			want: want{
+				dst: &v1alpha1.Object{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: "coolobject",
+						Annotations: map[string]string{
+							"example.org/keep": "yes",
+						},
+					},
+					Spec: v1alpha1.ObjectSpec{
+						ResourceSpec: v1alpha1.ResourceSpec{
+							DeletionPolicy: v1.DeletionDelete,
+						},
+						ForProvider: v1alpha1.ObjectParameters{
+							Manifest: runtime.RawExtension{Raw: []byte("apiVersion: v1\nkind: Secret\nmetadata:\n  name: topsecret\n")},
+						},
+						ManagementPolicy:  v1alpha1.Default,
+						ConnectionDetails: []v1alpha1.ConnectionDetail{},
+						References:        []v1alpha1.Reference{},
+					},
+				},
+			},
+		},
+		{
+			name: "converts to v1alpha1 - replaces a stored conversion data annotation",
+			args: args{
+				src: &v1alpha2.Object{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: "coolobject",
+						Annotations: map[string]string{
+							"example.org/keep":                   "yes",
+							v1alpha1.ConversionDataAnnotationKey: `{"deletionPropagationPolicy":"Orphan","celQuery":"object.old","managementPolicies":["Observe"],"managementPolicy":"Default"}`,
+						},
+					},
+					Spec: v1alpha2.ObjectSpec{
+						ClusterManagedResourceSpec: v1.ClusterManagedResourceSpec{
+							DeletionPolicy:     v1.DeletionDelete,
+							ManagementPolicies: []v1.ManagementAction{v1.ManagementActionDelete},
+						},
+						ForProvider: v1alpha2.ObjectParameters{
+							Manifest:                  runtime.RawExtension{Raw: []byte("apiVersion: v1\nkind: Secret\nmetadata:\n  name: topsecret\n")},
+							DeletionPropagationPolicy: metav1.DeletePropagationBackground,
+						},
+					},
+				},
+			},
+			want: want{
+				dst: &v1alpha1.Object{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: "coolobject",
+						Annotations: map[string]string{
+							"example.org/keep":                   "yes",
+							v1alpha1.ConversionDataAnnotationKey: `{"managementPolicies":["Delete"],"managementPolicy":"Default"}`,
+						},
+					},
+					Spec: v1alpha1.ObjectSpec{
+						ResourceSpec: v1alpha1.ResourceSpec{
+							DeletionPolicy: v1.DeletionDelete,
+						},
+						ForProvider: v1alpha1.ObjectParameters{
+							Manifest: runtime.RawExtension{Raw: []byte("apiVersion: v1\nkind: Secret\nmetadata:\n  name: topsecret\n")},
+						},
+						ManagementPolicy:  v1alpha1.Default,
+						ConnectionDetails: []v1alpha1.ConnectionDetail{},
+						References:        []v1alpha1.Reference{},
+					},
+				},
+			},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

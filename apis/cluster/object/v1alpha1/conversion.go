@@ -246,8 +246,14 @@ func (dst *Object) ConvertFrom(srcRaw conversion.Hub) error { //nolint:gocyclo /
 
 // stashConversionData records the v1alpha2 values that the v1alpha1 view in
 // dst doesn't represent in the ConversionDataAnnotationKey annotation. The
-// annotation is only added when there is such a value.
+// annotation is only added when there is such a value. An annotation stored
+// on src didn't come from this conversion, since ConvertTo removes it from
+// v1alpha1 writes, so it's always dropped.
 func stashConversionData(src *v1alpha2.Object, dst *Object) error {
+	// dst shares the annotations map with src after the ObjectMeta copy.
+	dst.Annotations = maps.Clone(src.Annotations)
+	delete(dst.Annotations, ConversionDataAnnotationKey)
+
 	cd := conversionData{CelQuery: src.Spec.Readiness.CelQuery}
 	if p := src.Spec.ForProvider.DeletionPropagationPolicy; p != metav1.DeletePropagationBackground {
 		cd.DeletionPropagationPolicy = p
@@ -268,8 +274,6 @@ func stashConversionData(src *v1alpha2.Object, dst *Object) error {
 	if err != nil {
 		return errors.Wrap(err, "cannot marshal Object conversion data annotation")
 	}
-	// dst shares the annotations map with src after the ObjectMeta copy.
-	dst.Annotations = maps.Clone(src.Annotations)
 	if dst.Annotations == nil {
 		dst.Annotations = map[string]string{}
 	}
