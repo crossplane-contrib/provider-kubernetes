@@ -196,3 +196,51 @@ func TestIsObserveOnly(t *testing.T) {
 		})
 	}
 }
+
+func TestCanCreate(t *testing.T) {
+	type args struct {
+		policies xpv2.ManagementPolicies
+	}
+	type want struct {
+		canCreate bool
+	}
+	cases := map[string]struct {
+		reason string
+		args
+		want
+	}{
+		"NilPolicies": {
+			reason: "Nil policies don't allow creation.",
+			args:   args{policies: nil},
+			want:   want{canCreate: false},
+		},
+		"Observe": {
+			reason: "Observe alone doesn't allow creation.",
+			args:   args{policies: xpv2.ManagementPolicies{xpv2.ManagementActionObserve}},
+			want:   want{canCreate: false},
+		},
+		"ObserveUpdate": {
+			reason: "Update doesn't allow creation.",
+			args:   args{policies: xpv2.ManagementPolicies{xpv2.ManagementActionObserve, xpv2.ManagementActionUpdate}},
+			want:   want{canCreate: false},
+		},
+		"ObserveCreate": {
+			reason: "Create allows creation.",
+			args:   args{policies: xpv2.ManagementPolicies{xpv2.ManagementActionObserve, xpv2.ManagementActionCreate}},
+			want:   want{canCreate: true},
+		},
+		"All": {
+			reason: "All allows creation.",
+			args:   args{policies: xpv2.ManagementPolicies{xpv2.ManagementActionAll}},
+			want:   want{canCreate: true},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := CanCreate(tc.args.policies)
+			if diff := cmp.Diff(tc.want.canCreate, got); diff != "" {
+				t.Errorf("%s\nCanCreate(...): -want canCreate, +got canCreate:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}

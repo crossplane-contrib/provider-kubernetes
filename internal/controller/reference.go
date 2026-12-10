@@ -29,6 +29,12 @@ func IsObserveOnly(policies xpv2.ManagementPolicies) bool {
 		HasAny(xpv2.ManagementActionCreate, xpv2.ManagementActionUpdate, xpv2.ManagementActionAll)
 }
 
+// CanCreate reports whether policies allow creating the external resource.
+func CanCreate(policies xpv2.ManagementPolicies) bool {
+	return sets.New[xpv2.ManagementAction](policies...).
+		HasAny(xpv2.ManagementActionCreate, xpv2.ManagementActionAll)
+}
+
 // IsIdentityOnly reports whether a manifest contains only resource identity.
 // Any additional field, including an empty or null one, may express desired
 // state and must retain the normal comparison path.

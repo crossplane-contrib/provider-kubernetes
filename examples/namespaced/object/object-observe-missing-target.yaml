@@ -1,0 +1,33 @@
+# An observe-only Object becomes unavailable when the resource it observes is
+# deleted, and available again once the resource is back.
+# The observed resource is a Secret because uptest asserts conditions on every
+# other kind in an example. It comes first so that it exists when the Object
+# is first observed.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: observed-secret
+  namespace: default
+stringData:
+  key: value
+---
+apiVersion: kubernetes.m.crossplane.io/v1alpha1
+kind: Object
+metadata:
+  name: observed-secret
+  namespace: default
+  annotations:
+    uptest.upbound.io/post-assert-hook: testhooks/validate-observe-missing-target.sh
+    uptest.upbound.io/timeout: "120"
+spec:
+  managementPolicies: ["Observe"]
+  forProvider:
+    manifest:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: observed-secret
+        namespace: default
+  providerConfigRef:
+    kind: ClusterProviderConfig
+    name: kubernetes-provider
