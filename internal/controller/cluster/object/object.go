@@ -442,6 +442,14 @@ func (c *external) Observe(ctx context.Context, mg resource.Managed) (_ managed.
 		return managed.ExternalObservation{}, err
 	}
 
+	// Reference-only observers have no state to compare. Skip extraction and
+	// the SSA dry run, which requires PATCH even with read-only credentials.
+	// Keep the comparison for manifests with desired fields so import/adoption
+	// workflows can still calculate their desired state.
+	if pcontroller.IsObserveOnly(obj.GetManagementPolicies()) && pcontroller.IsIdentityOnly(manifest) {
+		return c.handleObservation(ctx, obj, nil, nil)
+	}
+
 	// observedState contains the extracted state of the current object that
 	// should be compared with the desired state of the object to decide whether
 	// the object is up-to-date or not.
@@ -903,8 +911,7 @@ func (c *external) secretSourcedPaths(obj *v1alpha2.Object) []string {
 func (c *external) handleObservation(ctx context.Context, obj *v1alpha2.Object, last, desired *unstructured.Unstructured) (managed.ExternalObservation, error) {
 	isUpToDate := false //nolint:staticcheck
 
-	if !sets.New[xpv2.ManagementAction](obj.GetManagementPolicies()...).
-		HasAny(xpv2.ManagementActionUpdate, xpv2.ManagementActionCreate, xpv2.ManagementActionAll) {
+	if pcontroller.IsObserveOnly(obj.GetManagementPolicies()) {
 		// Treated as up-to-date as we don't update or create the resource
 		isUpToDate = true
 	}
