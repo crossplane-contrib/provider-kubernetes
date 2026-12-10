@@ -20,7 +20,10 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -147,13 +150,13 @@ func TestTransport(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			api := &apiServer{rejected: tc.args.rejected}
 			tokenRequests := 0
-			tr := &transport{base: api, source: &tokenSource{request: func() (string, error) {
+			tr := &transport{base: api, source: newTokenSource(func() (string, error) {
 				if tc.args.requestErr != nil {
 					return "", tc.args.requestErr
 				}
 				tokenRequests++
 				return fmt.Sprintf("token-%d", tokenRequests), nil
-			}}}
+			})}
 
 			var statuses []int
 			for range tc.args.requests {
@@ -209,4 +212,192 @@ func (s *apiServer) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	}
 	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+}
+
+func TestTokenSource(t *testing.T) {
+	errBoom := errors.New("boom")
+	type args struct {
+		results       []error
+		hang          bool
+		timeout       time.Duration
+		cancelOnLogin bool
+		calls         []time.Duration
+	}
+	type want struct {
+		tokens   []string
+		errs     []error
+		requests int32
+	}
+	cases := map[string]struct {
+		reason string
+		args   args
+		want   want
+	}{
+		"SharesToken": {
+			reason: "Requests should share the token of one login.",
+			args:   args{results: []error{nil}, calls: []time.Duration{0, 0}},
+			want: want{
+				tokens:   []string{"token-1", "token-1"},
+				errs:     []error{nil, nil},
+				requests: 1,
+			},
+		},
+		"RemembersFailure": {
+			reason: "A request within the retry delay of a failed login should get its error without a new login.",
+			args:   args{results: []error{errBoom}, calls: []time.Duration{0, 5 * time.Second}},
+			want: want{
+				tokens:   []string{"", ""},
+				errs:     []error{cmpopts.AnyError, cmpopts.AnyError},
+				requests: 1,
+			},
+		},
+		"RetriesAfterDelay": {
+			reason: "A request after the retry delay of a failed login should log in again.",
+			args:   args{results: []error{errBoom, nil}, calls: []time.Duration{0, 10 * time.Second}},
+			want: want{
+				tokens:   []string{"", "token-2"},
+				errs:     []error{cmpopts.AnyError, nil},
+				requests: 2,
+			},
+		},
+		"DoublesRetryDelay": {
+			reason: "The retry delay should double with each consecutive failed login.",
+			args: args{
+				results: []error{errBoom, errBoom, nil},
+				calls:   []time.Duration{0, 10 * time.Second, 25 * time.Second, 30 * time.Second},
+			},
+			want: want{
+				tokens:   []string{"", "", "", "token-3"},
+				errs:     []error{cmpopts.AnyError, cmpopts.AnyError, cmpopts.AnyError, nil},
+				requests: 3,
+			},
+		},
+		"AbandonsHangingLogin": {
+			reason: "A login without a response should fail after the timeout, like any failed login.",
+			args:   args{hang: true, timeout: 10 * time.Millisecond, calls: []time.Duration{0, 5 * time.Second}},
+			want: want{
+				tokens:   []string{"", ""},
+				errs:     []error{cmpopts.AnyError, cmpopts.AnyError},
+				requests: 1,
+			},
+		},
+		"StopsWaitingWhenContextDone": {
+			reason: "A request should stop waiting for a login when its context is done.",
+			args:   args{hang: true, timeout: time.Hour, cancelOnLogin: true, calls: []time.Duration{0}},
+			want: want{
+				tokens:   []string{""},
+				errs:     []error{context.Canceled},
+				requests: 1,
+			},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			release := make(chan struct{})
+			t.Cleanup(func() { close(release) })
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var requests atomic.Int32
+			s := newTokenSource(func() (string, error) {
+				n := requests.Add(1)
+				if tc.args.cancelOnLogin {
+					cancel()
+				}
+				if tc.args.hang {
+					<-release
+					return "", errBoom
+				}
+				if err := tc.args.results[n-1]; err != nil {
+					return "", err
+				}
+				return fmt.Sprintf("token-%d", n), nil
+			})
+			if tc.args.timeout != 0 {
+				s.timeout = tc.args.timeout
+			}
+			clock := &fakeClock{now: time.Unix(0, 0)}
+			s.now = clock.Now
+
+			got := want{}
+			start := clock.Now()
+			for _, offset := range tc.args.calls {
+				clock.Set(start.Add(offset))
+				token, err := s.Token(ctx)
+				got.tokens = append(got.tokens, token)
+				got.errs = append(got.errs, err)
+			}
+			got.requests = requests.Load()
+
+			if diff := cmp.Diff(tc.want, got, cmp.AllowUnexported(want{}), cmpopts.EquateErrors()); diff != "" {
+				t.Errorf("\n%s\nToken(...): -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func TestTokenSourceConcurrentRequests(t *testing.T) {
+	cases := map[string]struct {
+		reason   string
+		requests int
+	}{
+		"ShareOneLogin": {
+			reason:   "Requests waiting for a login at the same time should share it.",
+			requests: 50,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			release := make(chan struct{})
+			var logins atomic.Int32
+			s := newTokenSource(func() (string, error) {
+				logins.Add(1)
+				<-release
+				return "token-1", nil
+			})
+
+			var wg sync.WaitGroup
+			tokens := make([]string, tc.requests)
+			for i := range tc.requests {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					tokens[i], _ = s.Token(context.Background())
+				}()
+			}
+			for logins.Load() == 0 {
+				time.Sleep(time.Millisecond)
+			}
+			close(release)
+			wg.Wait()
+
+			want := make([]string, tc.requests)
+			for i := range want {
+				want[i] = "token-1"
+			}
+			if diff := cmp.Diff(want, tokens); diff != "" {
+				t.Errorf("\n%s\nToken(...): -want tokens, +got tokens:\n%s", tc.reason, diff)
+			}
+			if diff := cmp.Diff(int32(1), logins.Load()); diff != "" {
+				t.Errorf("\n%s\nToken(...): -want logins, +got logins:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+// fakeClock is a clock the test sets.
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) Set(t time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = t
 }
