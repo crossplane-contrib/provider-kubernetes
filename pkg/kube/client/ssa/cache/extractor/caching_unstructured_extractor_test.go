@@ -166,9 +166,14 @@ func newMockAPIServerWithRootPrefix(rootPrefix string) (*mockAPIServer, error) {
 
 		case path == "/openapi/v3":
 			// return root content
+			content, err := json.Marshal(as.discoveryData)
+			if err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
-			json.NewEncoder(w).Encode(as.discoveryData)
+			w.Write(content)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			return
